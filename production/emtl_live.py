@@ -7,6 +7,7 @@ from datetime import datetime
 from decimal import Decimal
 from hashlib import sha256
 from importlib.metadata import version
+import json
 import os
 from pathlib import Path
 import re
@@ -161,6 +162,7 @@ class BrokerDesk:
                        "verified_at TEXT NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS broker_binding_events (id INTEGER PRIMARY KEY, "
                        "account_tag TEXT NOT NULL, action TEXT NOT NULL, event_at TEXT NOT NULL)")
+            db.execute("CREATE TABLE IF NOT EXISTS broker_view (owner TEXT PRIMARY KEY, account_tag TEXT NOT NULL, snapshot TEXT NOT NULL)")
             row = db.execute("SELECT * FROM broker_policy WHERE id=1").fetchone()
             pending = db.execute("SELECT * FROM broker_rebind WHERE id=1").fetchone()
             configured_tag = sha256(account.encode()).hexdigest() if account else None
@@ -369,6 +371,17 @@ class BrokerDesk:
             self._attach(owner, client, username, valid_session, account)
             return {**self.status(owner), **account}
 
+    def remembered_holdings(self, owner):
+        with self.lock, closing(self._db()) as db:
+            row = db.execute("SELECT snapshot FROM broker_view WHERE owner=? AND account_tag=?",
+                             (owner, self.account_tag)).fetchone()
+            if row:
+                return self.account_snapshot or json.loads(row["snapshot"])
+
+    def forget_view(self, owner):
+        with self.lock, closing(self._db()) as db, db:
+            db.execute("DELETE FROM broker_view WHERE owner=?", (owner,))
+
     def monitor(self, owner, access):
         with self.lock:
             if not access():
@@ -385,6 +398,12 @@ class BrokerDesk:
                         self.auto.stop("券商查询未通过，已撤销自动实盘授权。")
             if not access():
                 raise LiveError("当前设备的网页或网络授权已失效。")
+            if self.client and self.account_snapshot and self.bound:
+                with closing(self._db()) as db, db:
+                    db.execute("INSERT INTO broker_view VALUES (?,?,?) ON CONFLICT(owner) DO UPDATE SET "
+                               "snapshot=excluded.snapshot, account_tag=excluded.account_tag "
+                               "WHERE snapshot!=excluded.snapshot OR account_tag!=excluded.account_tag",
+                               (owner, self.account_tag, json.dumps(self.account_snapshot)))
             status = self.status(owner)
             if not self.client:
                 return {**status, "connection_scope": "none"}
@@ -532,6 +551,7 @@ class BrokerDesk:
                 self._reconcile(db, dt(self.now()).date().isoformat(), orders)
                 if db.execute("DELETE FROM broker_policy WHERE id=1 AND account_tag=?", (self.account_tag,)).rowcount != 1:
                     raise LiveError("账户绑定已变更，未解绑。")
+                db.execute("DELETE FROM broker_view")
                 self._binding_event(db, self.account_tag, "unbound")
                 db.execute("DELETE FROM broker_auto_fields WHERE account_tag=?", (self.account_tag,))
                 db.execute("INSERT INTO broker_rebind VALUES (1, ?, ?, ?)",

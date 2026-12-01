@@ -34,6 +34,11 @@
     <p id="notice" role="status" aria-live="polite">正在检查登录状态…</p>
     <p id="login" hidden><a href="/" class="button secondary">先登录简明 ETF</a>，再打开本页。</p>
     <section id="workspace" hidden>
+      <section class="panel control-panel" aria-labelledby="target-title">
+        <div class="panel-heading"><h2 id="target-title">策略与目标持仓</h2>
+          <label>查看策略 <select id="view-strategy"><option value="D0">D0 · 原四资产</option><option value="F0">F0 · 主策略</option></select></label></div>
+        <p id="strategy-weights" aria-live="polite"></p>
+      </section>
       <section id="broker" class="panel control-panel" aria-labelledby="broker-title">
         <div class="panel-heading"><h2 id="broker-title">东方财富证券</h2><span id="broker-badge" class="pill neutral">检查网页实盘</span></div>
         <p class="small muted">独立于网站登录和 D0 拟单。登录券商后默认只读。本站不再设固定断开倒计时，实际连接由券商决定；失效后需重新登录。</p>

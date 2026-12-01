@@ -72,6 +72,16 @@ class ManualEmtlTests(unittest.TestCase):
     def submit(self, draft, owner='browser-one', confirm=CONFIRMATION):
         return self.desk.submit(owner, {'order_token': draft['order_token'], 'confirmation': confirm}, lambda: self.snapshot)
 
+    def test_saved_holdings_require_previous_authorized_view(self):
+        owner = 'browser-one'
+        snapshot = self.desk.monitor(owner, lambda: True)['account_snapshot']
+        self.assertIsNone(self.desk.remembered_holdings('new-session'))
+        self.desk.disconnect(owner)
+        self.assertEqual(self.desk.remembered_holdings(owner), snapshot)
+        self.assertFalse(self.desk.status(owner)['connected'])
+        self.desk.forget_view(owner)
+        self.assertIsNone(self.desk.remembered_holdings(owner))
+
     def test_other_authorized_device_observes_but_cannot_send_before_takeover(self):
         with self.assertRaisesRegex(LiveError, '授权已失效'):
             self.desk.monitor('browser-two', lambda: False)
