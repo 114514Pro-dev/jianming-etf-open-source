@@ -132,7 +132,36 @@
     catch { code.select(); }
   });
 
+  let targetRevision = 0;
+  async function readTarget() {
+    const revision = ++targetRevision;
+    const strategy = byId('view-strategy').value;
+    const out = byId('strategy-weights');
+    out.textContent = '正在读取目标持仓…';
+    try {
+      const result = await call('/api/d0-control/strategy-target?strategy=' + strategy);
+      if (revision !== targetRevision) return;
+      const entries = Object.entries(result.weights || {});
+      const total = entries.reduce((sum, [, weight]) => sum + Number(weight), 0);
+      if (!entries.length || !Number.isFinite(total) || total > 1.000001 ||
+          entries.some(([s, w]) => !symbols.includes(s) || w == null || Number(w) < 0)) {
+        out.textContent = strategy + ' 暂无已确认的目标持仓。';
+        return;
+      }
+      const positions = entries.filter(([, w]) => Number(w) > 0)
+        .map(([s, w]) => names[s] + ' ' + percentage.format(w));
+      positions.push('现金 ' + percentage.format(Math.max(0, 1 - total)));
+      out.textContent = [strategy, result.historical ? '历史信号' : '最近确认目标', result.execution_day, ...positions].filter(Boolean).join(' · ');
+    } catch (error) { if (revision === targetRevision) out.textContent = error.message; }
+  }
+  byId('view-strategy').addEventListener('change', () => {
+    byId('broker-auto-strategy').value = byId('view-strategy').value;
+    clearAutoPlan();
+    void readTarget();
+  });
+
   async function refresh() {
+    void readTarget();
     byId('refresh-signal').disabled = true;
     byId('signal').textContent = '正在读取…';
     try {
@@ -147,6 +176,11 @@
       if (brokerAvailable) {
         await readBroker();
         queueBrokerRead(autoActive || anotherDevice ? 4000 : 8000);
+      }
+      if (status.broker_state === 'connector_pairing_required') {
+        const revision = brokerRevision;
+        const saved = await call('/api/d0-control/remembered-holdings').catch(() => ({}));
+        if (revision === brokerRevision && saved.snapshot) renderMonitor({remembered: true, account_snapshot: saved.snapshot});
       }
       return marketReady;
     } catch (error) {
@@ -191,6 +225,10 @@
     const revision = ++brokerRevision;
     try {
       const state = await call('/api/d0-control/broker');
+      if (state.connection_scope === 'none') {
+        const saved = await call('/api/d0-control/remembered-holdings').catch(() => ({}));
+        if (saved.snapshot) Object.assign(state, {remembered: true, account_snapshot: saved.snapshot});
+      }
       if (revision === brokerRevision && brokerAvailable) setBroker(state);
     } catch (error) {
       if (revision !== brokerRevision || !brokerAvailable) return;
@@ -210,7 +248,7 @@
       queueBrokerRead(autoActive || anotherDevice ? 4000 : 8000);
     }, delay);
   }
-  byId('broker-monitor-refresh').addEventListener('click', () => queueBrokerRead(0));
+  byId('broker-monitor-refresh').addEventListener('click', () => void refresh());
   document.addEventListener('visibilitychange', () => queueBrokerRead(0));
   window.addEventListener('pagehide', () => clearTimeout(monitorTimer));
 
@@ -249,7 +287,7 @@
     const mode = autoActive ? `${state.auto.strategy} 自动实盘运行中` : autoArmed ? '自动实盘已授权 · 未启动' : '手动实盘';
     if (brokerAvailable) badge.textContent = state.monitor_failed ? '状态待核实' : anotherDevice ? '其他设备已连接' : liveOrders || autoArmed ? mode : !accountBound ? '待首次授权' : '网页仅只读核对';
     badge.className = `pill ${liveOrders || autoArmed || remoteRunning ? 'danger' : 'neutral'}`;
-    byId('trading-mode').textContent = remoteRunning ? '其他设备的自动实盘运行中' : anotherDevice ? '本设备仅查看，不能发单'
+    byId('trading-mode').textContent = remoteRunning ? `其他设备 · ${state.monitor_auto.strategy} 自动实盘运行中` : anotherDevice ? '本设备仅查看，不能发单'
       : autoArmed ? mode : liveOrders ? '手动实盘已启用 · 不自动下单' : '不发送真实委托';
     byId('broker-order').hidden = !liveOrders || autoActive;
     if (autoActive) clearDraft();
@@ -313,7 +351,7 @@
     const rows = byId('broker-holdings-rows');
     const run = byId('broker-monitor-run');
     const note = byId('broker-monitor-note');
-    const show = brokerConnected || anotherDevice;
+    const show = brokerConnected || anotherDevice || state.remembered;
     panel.hidden = !show;
     table.hidden = true;
     rows.replaceChildren();
@@ -323,7 +361,11 @@
     const manual = state.monitor_manual ?? liveOrders;
     run.textContent = auto?.active ? `${auto.strategy} 自动实盘运行中 · ${auto.phase === 'reconciling' ? '等待核对券商回执与成交' : '检查信号及执行条件'}`
       : auto?.armed ? '自动实盘已授权 · 尚未启动' : manual ? '手动委托已授权 · 自动任务未运行' : '自动任务未运行 · 当前只读';
-    note.textContent = [auto?.message, anotherDevice ? (auto?.active ? '请在原设备停止自动委托，再接管。' : '接管后原设备仅能查看，发单权限须在本设备重新授权。') : '此处显示券商实际持仓，不是策略目标。'].filter(Boolean).join(' ');
+    note.textContent = [auto?.active || auto?.armed ? auto.message : '', anotherDevice ? (auto?.active ? '请在原设备停止自动委托，再接管。' : '接管后原设备仅能查看，发单权限须在本设备重新授权。') : '此处显示券商实际持仓，不是策略目标。'].filter(Boolean).join(' ');
+    if (state.remembered) {
+      run.textContent = '最近核实的券商持仓';
+      note.textContent = '按下方查询时间显示。';
+    }
     const snapshot = state.account_snapshot;
     if (!snapshot) { holdings.textContent = '尚无已核实持仓。'; return; }
     const observed = new Date(snapshot.observed_at);
@@ -449,7 +491,11 @@
     if (!brokerConnected || autoActive) clearAutoPlan(!brokerConnected);
   }
 
-  byId('broker-auto-strategy').addEventListener('change', () => clearAutoPlan());
+  byId('broker-auto-strategy').addEventListener('change', () => {
+    clearAutoPlan();
+    byId('view-strategy').value = byId('broker-auto-strategy').value;
+    void readTarget();
+  });
   byId('broker-auto-preview').addEventListener('submit', async (event) => {
     event.preventDefault();
     clearAutoPlan();
@@ -461,7 +507,8 @@
       const plan = await brokerCall('auto-preview', {strategy});
       if (strategy !== select.value || !brokerConnected) return;
       const summary = plan.orders.map(row => `${row.side === 'sell' ? '卖' : '买'} ${names[row.symbol]} ${row.quantity} 份，限价 ${row.price_limit} 元`).join('；');
-      output.textContent = `${strategy} · ${summary || '无待调仓'} · 保留现金 ¥${Number(plan.cash_reserve_cny).toFixed(2)}。${plan.message}`;
+      const targets = symbols.map(s => `${names[s]} ${plan.targets[s]} 份`).join('、');
+      output.textContent = `${strategy} · 目标持仓：${targets}。拟单：${summary || '无待调仓'} · 保留现金 ¥${Number(plan.cash_reserve_cny).toFixed(2)}。${plan.message}`;
       if (plan.token && plan.auto_enabled && !autoActive) {
         autoToken = plan.token;
         byId('broker-auto-start').hidden = false;

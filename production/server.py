@@ -1798,6 +1798,7 @@ def create_app(folder=None, *, paper_factory=None, ww_paper_factory=None, wechat
             connector_sync.revoke(owner)
         if app.state.broker_desk:
             app.state.broker_desk.disconnect(owner)
+            app.state.broker_desk.forget_view(owner)
         response = JSONResponse({"ok": True})
         response.delete_cookie("etf_session", httponly=True, secure=secure, samesite="strict")
         return response
@@ -2067,6 +2068,18 @@ def create_app(folder=None, *, paper_factory=None, ww_paper_factory=None, wechat
             finally:
                 signal_feed.active.discard(owner)
 
+        @app.get("/api/d0-control/strategy-target")
+        def strategy_target(request: Request, strategy: str = "D0"):
+            if strategy not in {"D0", "F0"}:
+                raise HTTPException(400, "请选择 D0 或 F0。")
+            service = app.state.paper_services.get(strategy)
+            read = getattr(service, "execution_input", None)
+            view = read() if callable(read) else {}
+            signal = view.get("signal") or {}
+            return {"strategy": strategy, "execution_day": signal.get("execution_day"),
+                    "historical": view.get("historical_seed"), "weights": signal.get("weights")
+                    if signal.get("valid") and signal.get("strategy") == strategy else None}
+
         @app.get("/api/d0-control/status")
         def d0_control_status(request: Request):
             from realtime_paper_engine import TradingCalendar
@@ -2142,6 +2155,13 @@ def create_app(folder=None, *, paper_factory=None, ww_paper_factory=None, wechat
             if strategy not in {"D0", "F0"} or not callable(getattr(service, "execution_input", None)):
                 raise ValueError("所选策略没有可用的独立实盘输入")
             return service.execution_input()
+
+        @app.get("/api/d0-control/remembered-holdings")
+        def remembered_holdings(request: Request):
+            if not broker_at_origin(request):
+                raise HTTPException(403, "请从券商控制台查看。")
+            snapshot = app.state.broker_desk.remembered_holdings(session_owner(request))
+            return JSONResponse({"snapshot": snapshot}, headers={"Cache-Control": "no-store"})
 
         @app.get("/api/d0-control/broker")
         async def broker_status(request: Request):
